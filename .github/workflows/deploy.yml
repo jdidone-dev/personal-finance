@@ -32,13 +32,15 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
+      - name: Test
+        run: npm test
+
+      # Nenhum token é injetado: o site é público e qualquer variável VITE_* iria parar no JavaScript.
+      # Cada usuário informa os próprios tokens em ⚙ Configurações, e eles ficam só no navegador dele.
       - name: Build
         run: npm run build
-        env:
-          VITE_FINNHUB_TOKEN: ${{ secrets.VITE_FINNHUB_TOKEN }}
-          VITE_BRAPI_TOKEN: ${{ secrets.VITE_BRAPI_TOKEN }}
 
       - name: Configure Pages
         uses: actions/configure-pages@v4
