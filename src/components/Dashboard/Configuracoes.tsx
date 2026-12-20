@@ -16,6 +16,7 @@ function CampoToken({
   valor,
   placeholder,
   ajuda,
+  doDeploy = false,
   onChange,
 }: {
   id: keyof ApiTokens;
@@ -24,8 +25,11 @@ function CampoToken({
   valor: string | undefined;
   placeholder: string;
   ajuda: string;
+  /** Há um token embutido no build para esta fonte. */
+  doDeploy?: boolean;
   onChange: (id: keyof ApiTokens, v: string) => void;
 }) {
+  const usandoDeploy = doDeploy && !valor?.trim();
   return (
     <div className="space-y-1.5">
       <label htmlFor={`token-${id}`} className="flex items-center gap-2">
@@ -39,10 +43,15 @@ function CampoToken({
         spellCheck={false}
         value={valor ?? ''}
         onChange={(e) => onChange(id, e.target.value)}
-        placeholder={placeholder}
+        placeholder={usandoDeploy ? 'Usando o token do deploy' : placeholder}
         className={campoToken}
       />
-      <p className="text-xs text-slate-600">{ajuda}</p>
+      <p className="text-xs text-slate-600">
+        {usandoDeploy ? (
+          <span className="text-emerald-400/90">✓ Token configurado no deploy. Preencha só para usar outro. </span>
+        ) : null}
+        {ajuda}
+      </p>
     </div>
   );
 }
@@ -51,7 +60,7 @@ function CampoToken({
 export function Configuracoes() {
   const [aberto, setAberto] = useState(false);
   const raizRef = useRef<HTMLDivElement>(null);
-  const { tokens, setTokens, preferencias, setPreferencia } = useConfig();
+  const { tokensUsuario, tokensBuild, setTokens, preferencias, setPreferencia } = useConfig();
   const { esquecerDadosLocais } = useCarteira();
   const { mostrar } = useToast();
 
@@ -69,7 +78,7 @@ export function Configuracoes() {
     };
   }, [aberto]);
 
-  const alterarToken = (id: keyof ApiTokens, v: string) => setTokens({ ...tokens, [id]: v });
+  const alterarToken = (id: keyof ApiTokens, v: string) => setTokens({ ...tokensUsuario, [id]: v });
 
   return (
     <div className="relative" ref={raizRef}>
@@ -95,7 +104,8 @@ export function Configuracoes() {
             id="brapi"
             rotulo="🇧🇷 BRAPI"
             site="brapi.dev"
-            valor={tokens.brapi}
+            valor={tokensUsuario.brapi}
+            doDeploy={Boolean(tokensBuild.brapi)}
             placeholder="Token opcional (mais requisições)"
             ajuda="Ações, FIIs, ETFs e BDRs da B3. Sem token o limite de requisições é menor."
             onChange={alterarToken}
@@ -104,7 +114,8 @@ export function Configuracoes() {
             id="finnhub"
             rotulo="🇺🇸 Finnhub"
             site="finnhub.io"
-            valor={tokens.finnhub}
+            valor={tokensUsuario.finnhub}
+            doDeploy={Boolean(tokensBuild.finnhub)}
             placeholder="Necessário para ativos dos EUA"
             ajuda="Token gratuito em finnhub.io (60 req/min)."
             onChange={alterarToken}
@@ -113,7 +124,7 @@ export function Configuracoes() {
             id="coingecko"
             rotulo="₿ CoinGecko"
             site="coingecko.com"
-            valor={tokens.coingecko}
+            valor={tokensUsuario.coingecko}
             placeholder="Chave demo opcional"
             ajuda="Criptomoedas. Funciona sem chave, com limite menor."
             onChange={alterarToken}

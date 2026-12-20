@@ -108,6 +108,23 @@ export interface ApiTokens {
   coingecko?: string;
 }
 
+const CHAVES_TOKENS = ['brapi', 'finnhub', 'coingecko'] as const;
+
+/** Remove espaços e descarta tokens vazios. */
+export function limparTokens(t: ApiTokens): ApiTokens {
+  const limpo: ApiTokens = {};
+  for (const k of CHAVES_TOKENS) {
+    const v = t[k]?.trim();
+    if (v) limpo[k] = v;
+  }
+  return limpo;
+}
+
+/** Tokens em uso: os informados pelo usuário têm prioridade sobre os embutidos no build. */
+export function combinarTokens(build: ApiTokens, usuario: ApiTokens): ApiTokens {
+  return { ...limparTokens(build), ...limparTokens(usuario) };
+}
+
 function lerJSON<T>(chave: string): T | undefined {
   try {
     const bruto = localStorage.getItem(chave);

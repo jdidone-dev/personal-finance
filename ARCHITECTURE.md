@@ -103,15 +103,15 @@ Arquivo JSON ─► validarCarteira (zod + migração + integridade) ─► LOAD
 
 ## Decisões
 
-| Tema             | Decisão                                                                                   |
-| ---------------- | ----------------------------------------------------------------------------------------- |
-| Tokens           | Informados pelo usuário e guardados só no navegador; nunca no build publicado             |
-| Persistência     | Autosave local + aviso de alterações não salvas; o arquivo continua sendo a fonte oficial |
-| Cotações em lote | Sequenciais com intervalo, num único passo de desfazer                                    |
-| Rentabilidade    | Fluxos vêm dos lançamentos; ajustes manuais de posição aparecem como ganho/perda          |
-| Gráficos         | Paleta categórica validada para daltonismo no fundo escuro; cor segue a entidade          |
-| Bundle           | Recharts e React em chunks próprios; painel e leitor de Excel carregados sob demanda      |
-| Offline          | Service worker (vite-plugin-pwa) guarda só os arquivos do app; cotações vão sempre à rede |
+| Tema             | Decisão                                                                                    |
+| ---------------- | ------------------------------------------------------------------------------------------ |
+| Tokens           | Secrets do deploy embutidos no build; um token informado em ⚙ Configurações tem prioridade |
+| Persistência     | Autosave local + aviso de alterações não salvas; o arquivo continua sendo a fonte oficial  |
+| Cotações em lote | Sequenciais com intervalo, num único passo de desfazer                                     |
+| Rentabilidade    | Fluxos vêm dos lançamentos; ajustes manuais de posição aparecem como ganho/perda           |
+| Gráficos         | Paleta categórica validada para daltonismo no fundo escuro; cor segue a entidade           |
+| Bundle           | Recharts e React em chunks próprios; painel e leitor de Excel carregados sob demanda       |
+| Offline          | Service worker (vite-plugin-pwa) guarda só os arquivos do app; cotações vão sempre à rede  |
 
 ## Testes
 
