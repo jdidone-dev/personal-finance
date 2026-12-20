@@ -43,10 +43,14 @@ O app abre em `http://localhost:5173`. No Windows, `iniciar.bat` (ou `iniciar.ps
 | CoinGecko  | Criptomoedas       | Opcional (chave "demo")                       |
 | AwesomeAPI | Câmbio USD/BRL     | Não usa                                       |
 
-Informe os tokens em **⚙ Configurações**. Eles ficam só na memória da aba, ou no armazenamento do navegador se você
-marcar "Lembrar neste navegador". **Nunca são embutidos no build**: o site publicado é público e qualquer variável
-`VITE_*` acabaria no JavaScript. Para desenvolvimento local, é possível usar `.env.local` (veja `.env.example`); esses
-valores só são lidos em `npm run dev`.
+Os tokens do Finnhub e da BRAPI podem vir dos **secrets do repositório** (`VITE_FINNHUB_TOKEN` e `VITE_BRAPI_TOKEN`,
+em Settings → Secrets and variables → Actions). O deploy os embute no build, e o app já abre pronto para cotar, sem
+precisar digitar nada. Atenção: como o site é público, esses tokens ficam visíveis no JavaScript para quem abrir o
+site. Use chaves gratuitas e troque-as se forem abusadas.
+
+Também é possível informar tokens em **⚙ Configurações**. Eles têm prioridade sobre os do deploy e ficam só na memória
+da aba, ou no armazenamento do navegador se você marcar "Lembrar neste navegador". Para desenvolvimento local, use
+`.env.local` (veja `.env.example`); ele vale para `npm run dev` e para builds locais.
 
 ## Scripts
 

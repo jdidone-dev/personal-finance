@@ -37,10 +37,13 @@ jobs:
       - name: Test
         run: npm test
 
-      # Nenhum token é injetado: o site é público e qualquer variável VITE_* iria parar no JavaScript.
-      # Cada usuário informa os próprios tokens em ⚙ Configurações, e eles ficam só no navegador dele.
+      # Os tokens vêm dos secrets do repositório e ficam embutidos no JavaScript publicado,
+      # visíveis para quem abrir o site. Um token informado em ⚙ Configurações substitui o do deploy.
       - name: Build
         run: npm run build
+        env:
+          VITE_FINNHUB_TOKEN: ${{ secrets.VITE_FINNHUB_TOKEN }}
+          VITE_BRAPI_TOKEN: ${{ secrets.VITE_BRAPI_TOKEN }}
 
       - name: Configure Pages
         uses: actions/configure-pages@v4
