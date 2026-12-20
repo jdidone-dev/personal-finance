@@ -51,3 +51,23 @@
     @apply text-rose-400;
   }
 }
+
+@layer utilities {
+  /* Modo privacidade: valores monetários desfocados (útil ao compartilhar a tela). */
+  html.privacidade .sensivel {
+    filter: blur(7px);
+    user-select: none;
+  }
+
+  /* Ações da linha: escondidas até hover/foco em dispositivos com mouse; sempre visíveis no toque. */
+  @media (hover: hover) {
+    .acoes-linha {
+      opacity: 0;
+      transition: opacity 0.15s;
+    }
+    tr:hover .acoes-linha,
+    tr:focus-within .acoes-linha {
+      opacity: 1;
+    }
+  }
+}

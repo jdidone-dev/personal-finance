@@ -52,15 +52,24 @@ aws s3api put-bucket-website \
 
 echo ""
 echo "==> Sincronizando arquivos do /dist..."
-# Cache-Control: sem cache para index.html, 1 ano para assets com hash
+# Cache-Control: sem cache para index.html, service worker e manifesto (atualizações do app);
+# 1 ano para assets com hash
 aws s3 sync "$DIST_DIR" "s3://${BUCKET}/" \
   --delete \
   --cache-control "public, max-age=31536000, immutable" \
-  --exclude "index.html"
+  --exclude "index.html" --exclude "sw.js" --exclude "manifest.webmanifest"
 
 aws s3 cp "$DIST_DIR/index.html" "s3://${BUCKET}/index.html" \
   --cache-control "no-cache, no-store, must-revalidate" \
   --content-type "text/html; charset=utf-8"
+
+aws s3 cp "$DIST_DIR/sw.js" "s3://${BUCKET}/sw.js" \
+  --cache-control "no-cache, no-store, must-revalidate" \
+  --content-type "text/javascript; charset=utf-8"
+
+aws s3 cp "$DIST_DIR/manifest.webmanifest" "s3://${BUCKET}/manifest.webmanifest" \
+  --cache-control "no-cache" \
+  --content-type "application/manifest+json"
 
 WEBSITE_URL="http://${BUCKET}.s3-website-${REGION}.amazonaws.com"
 echo ""

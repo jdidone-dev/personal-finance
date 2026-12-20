@@ -1,31 +1,27 @@
-import React from 'react';
+import type { ReactNode } from 'react';
 
 interface CardProps {
-  children: React.ReactNode;
+  children: ReactNode;
   className?: string;
   title?: string;
-  action?: React.ReactNode;
+  subtitle?: ReactNode;
+  action?: ReactNode;
+  padded?: boolean;
 }
 
-export function Card({ children, className = '', title, action }: CardProps) {
+export function Card({ children, className = '', title, subtitle, action, padded = true }: CardProps) {
   return (
-    <div
-      className={[
-        'bg-surface-1 rounded-xl border border-slate-700/50',
-        className,
-      ].join(' ')}
-    >
+    <section className={['bg-surface-1 rounded-xl border border-slate-700/50', className].join(' ')}>
       {(title || action) && (
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-700/50">
-          {title && (
-            <h3 className="text-sm font-semibold text-slate-300 uppercase tracking-wider">
-              {title}
-            </h3>
-          )}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 border-b border-slate-700/50">
+          <div>
+            {title && <h2 className="text-sm font-semibold text-slate-300 uppercase tracking-wider">{title}</h2>}
+            {subtitle && <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>}
+          </div>
           {action}
         </div>
       )}
-      <div className="p-5">{children}</div>
-    </div>
+      <div className={padded ? 'p-5' : ''}>{children}</div>
+    </section>
   );
 }

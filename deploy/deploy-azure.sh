@@ -59,6 +59,17 @@ az storage blob upload \
   --overwrite true \
   --output none
 
+# service worker sem cache (garante que o app instalado receba atualizações)
+az storage blob upload \
+  --account-name "$STORAGE_ACCOUNT" \
+  --container-name "\$web" \
+  --name "sw.js" \
+  --file "$DIST_DIR/sw.js" \
+  --content-cache-control "no-cache, no-store, must-revalidate" \
+  --content-type "text/javascript; charset=utf-8" \
+  --overwrite true \
+  --output none
+
 WEBSITE_URL=$(az storage account show \
   --name "$STORAGE_ACCOUNT" \
   --resource-group "$RESOURCE_GROUP" \

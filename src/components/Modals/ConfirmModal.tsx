@@ -1,12 +1,14 @@
-import { Modal } from '../UI/Modal';
+import type { ReactNode } from 'react';
 import { Button } from '../UI/Button';
+import { RodapeModal } from '../UI/Campo';
+import { Modal } from '../UI/Modal';
 
 interface Props {
   open: boolean;
   onClose: () => void;
   onConfirm: () => void;
   title: string;
-  message: string;
+  message: ReactNode;
   confirmLabel?: string;
   variant?: 'danger' | 'primary';
 }
@@ -23,13 +25,14 @@ export function ConfirmModal({
   return (
     <Modal open={open} onClose={onClose} title={title}>
       <div className="space-y-5">
-        <p className="text-sm text-slate-300">{message}</p>
-        <div className="flex justify-end gap-2">
+        <div className="text-sm text-slate-300 space-y-2">{message}</div>
+        <RodapeModal>
           <Button variant="ghost" onClick={onClose}>
             Cancelar
           </Button>
           <Button
             variant={variant}
+            autoFocus
             onClick={() => {
               onConfirm();
               onClose();
@@ -37,7 +40,7 @@ export function ConfirmModal({
           >
             {confirmLabel}
           </Button>
-        </div>
+        </RodapeModal>
       </div>
     </Modal>
   );

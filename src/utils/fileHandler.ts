@@ -1,132 +1,102 @@
-import type { CarteiraSchema, ModoClasse } from '../types/schema';
-import { VERSAO_SCHEMA } from '../types/schema';
+import type { CarteiraSchema } from '../types/schema';
+import type { ResultadoValidacao } from './validation';
+import { CarteiraInvalidaError, validarCarteira } from './validation';
 
-export function createEmptyCarteira(): CarteiraSchema {
-  return {
-    versao_schema: VERSAO_SCHEMA,
-    ultima_atualizacao: new Date().toISOString(),
-    corretoras: [],
-    classes_ativos: [
-      { id: 'c1', nome: 'Ações',                  modo: 'quantidade' },
-      { id: 'c2', nome: 'ETFs',                   modo: 'quantidade' },
-      { id: 'c3', nome: 'Renda Fixa',             modo: 'valor'      },
-      { id: 'c4', nome: 'FIIs',                   modo: 'valor'      },
-      { id: 'c5', nome: 'Criptomoedas',           modo: 'quantidade' },
-      { id: 'c6', nome: 'Fundos de Investimento', modo: 'valor'      },
-    ],
-    ativos: [],
-    posicoes: [],
-    historico_patrimonial: [],
-    historico_diario: [],
-  };
+export const NOME_ARQUIVO_PADRAO = 'carteira_investimentos.json';
+
+const TIPOS_JSON: FilePickerAcceptType[] = [
+  { description: 'Carteira de investimentos (JSON)', accept: { 'application/json': ['.json'] } },
+];
+
+export function suportaFileSystemAccess(): boolean {
+  return typeof window !== 'undefined' && typeof window.showOpenFilePicker === 'function';
 }
 
-// IDs das classes padrão que usam modo 'valor'
-const CLASSES_VALOR_IDS = new Set(['c3', 'c4', 'c6']);
-
-function inferModoPorNome(nome: string): ModoClasse {
-  const lower = nome.toLowerCase();
-  if (
-    lower.includes('renda fixa') ||
-    lower.includes('fii') ||
-    lower.includes('fundo') ||
-    lower.includes('cdb') ||
-    lower.includes('lca') ||
-    lower.includes('lci') ||
-    lower.includes('tesouro') ||
-    lower.includes('debenture') ||
-    lower.includes('debênture') ||
-    lower.includes('cri') ||
-    lower.includes('cra')
-  ) {
-    return 'valor';
+/** Converte o texto de um arquivo em carteira validada e migrada. */
+export function parseCarteiraTexto(texto: string): ResultadoValidacao {
+  let data: unknown;
+  try {
+    data = JSON.parse(texto);
+  } catch {
+    throw new CarteiraInvalidaError('Arquivo inválido: não foi possível interpretar o JSON.');
   }
-  return 'quantidade';
+  return validarCarteira(data);
 }
 
-// Aplica defaults em JSONs criados antes de campos novos existirem
-function migrateCarteira(carteira: CarteiraSchema): CarteiraSchema {
-  let c = carteira;
+export async function lerArquivoCarteira(file: File): Promise<ResultadoValidacao> {
+  return parseCarteiraTexto(await file.text());
+}
 
-  // v1.0 → v1.1: adiciona campo 'modo' nas classes e array 'historico_diario'
-  const temClasseSemModo = c.classes_ativos.some((cl) => cl.modo === undefined);
-  if (temClasseSemModo) {
-    c = {
-      ...c,
-      classes_ativos: c.classes_ativos.map((cl) => {
-        if (cl.modo !== undefined) return cl;
-        const modo: ModoClasse = CLASSES_VALOR_IDS.has(cl.id)
-          ? 'valor'
-          : inferModoPorNome(cl.nome);
-        return { ...cl, modo };
-      }),
-    };
+export interface ArquivoAberto extends ResultadoValidacao {
+  handle: FileSystemFileHandle | null;
+  nome: string;
+}
+
+/** Abre o seletor nativo (File System Access) e mantém o handle para salvar no mesmo arquivo. */
+export async function abrirComSeletorNativo(): Promise<ArquivoAberto | null> {
+  if (!window.showOpenFilePicker) return null;
+  let handles: FileSystemFileHandle[];
+  try {
+    handles = await window.showOpenFilePicker({ types: TIPOS_JSON, multiple: false });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') return null;
+    throw err;
   }
+  const handle = handles[0];
+  const file = await handle.getFile();
+  return { ...(await lerArquivoCarteira(file)), handle, nome: file.name };
+}
 
-  // Garante que historico_diario existe (JSONs anteriores à v1.1 não têm)
-  if (!Array.isArray((c as unknown as Record<string, unknown>).historico_diario)) {
-    c = { ...c, historico_diario: [] };
+export function serializarCarteira(carteira: CarteiraSchema): string {
+  return JSON.stringify({ ...carteira, ultima_atualizacao: new Date().toISOString() }, null, 2);
+}
+
+async function garantirPermissaoEscrita(handle: FileSystemFileHandle): Promise<boolean> {
+  const opts = { mode: 'readwrite' as const };
+  if (!handle.queryPermission || !handle.requestPermission) return true;
+  if ((await handle.queryPermission(opts)) === 'granted') return true;
+  return (await handle.requestPermission(opts)) === 'granted';
+}
+
+/** Grava a carteira no arquivo já aberto. Retorna false se a permissão foi negada. */
+export async function salvarNoArquivo(handle: FileSystemFileHandle, carteira: CarteiraSchema): Promise<boolean> {
+  if (!(await garantirPermissaoEscrita(handle))) return false;
+  const writable = await handle.createWritable();
+  await writable.write(serializarCarteira(carteira));
+  await writable.close();
+  return true;
+}
+
+/** "Salvar como…" com seletor nativo. Retorna o novo handle, ou null se cancelado. */
+export async function salvarComoArquivo(
+  carteira: CarteiraSchema,
+  nomeSugerido = NOME_ARQUIVO_PADRAO
+): Promise<FileSystemFileHandle | null> {
+  if (!window.showSaveFilePicker) return null;
+  let handle: FileSystemFileHandle;
+  try {
+    handle = await window.showSaveFilePicker({ suggestedName: nomeSugerido, types: TIPOS_JSON });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') return null;
+    throw err;
   }
-
-  return c;
+  await salvarNoArquivo(handle, carteira);
+  return handle;
 }
 
-export function validateCarteiraSchema(data: unknown): data is CarteiraSchema {
-  if (!data || typeof data !== 'object') return false;
-  const d = data as Record<string, unknown>;
-  return (
-    typeof d.versao_schema === 'string' &&
-    typeof d.ultima_atualizacao === 'string' &&
-    Array.isArray(d.corretoras) &&
-    Array.isArray(d.classes_ativos) &&
-    Array.isArray(d.ativos) &&
-    Array.isArray(d.posicoes) &&
-    Array.isArray(d.historico_patrimonial)
-  );
-}
-
-export function parseCarteiraFile(file: File): Promise<CarteiraSchema> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-
-    reader.onload = (e) => {
-      try {
-        const text = e.target?.result as string;
-        const data: unknown = JSON.parse(text);
-        if (!validateCarteiraSchema(data)) {
-          reject(
-            new Error(
-              'Arquivo inválido: a estrutura do JSON não corresponde ao schema esperado.'
-            )
-          );
-          return;
-        }
-        resolve(migrateCarteira(data));
-      } catch {
-        reject(new Error('Arquivo inválido: não foi possível parsear o JSON.'));
-      }
-    };
-
-    reader.onerror = () => reject(new Error('Erro ao ler o arquivo.'));
-    reader.readAsText(file, 'UTF-8');
-  });
-}
-
-export function exportCarteiraAsJSON(carteira: CarteiraSchema): void {
-  const updated: CarteiraSchema = {
-    ...carteira,
-    ultima_atualizacao: new Date().toISOString(),
-  };
-
-  const json = JSON.stringify(updated, null, 2);
-  const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+/** Download tradicional (fallback para navegadores sem File System Access). */
+export function baixarArquivo(conteudo: string, nome: string, tipo: string): void {
+  const blob = new Blob([conteudo], { type: tipo });
   const url = URL.createObjectURL(blob);
-
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'carteira_investimentos.json';
+  link.download = nome;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+export function baixarCarteira(carteira: CarteiraSchema, nome = NOME_ARQUIVO_PADRAO): void {
+  baixarArquivo(serializarCarteira(carteira), nome, 'application/json;charset=utf-8');
 }

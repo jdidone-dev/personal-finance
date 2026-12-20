@@ -1,255 +1,406 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import type { Ativo, Corretora, Posicao, PosicaoEnriquecida, Transacao } from '../../types/schema';
+import { getMercado } from '../../types/schema';
 import { useCarteira } from '../../context/CarteiraContext';
-import { getHistoricoGeral, getCurrentAnoMes, getCurrentData, calcularPatrimonioBRL, calcularPatrimonioTotal, formatCurrency } from '../../utils/calculations';
 import { useExchangeRate } from '../../hooks/useExchangeRate';
-import { KPICards } from './KPICards';
-import { PatrimonyChart } from './PatrimonyChart';
-import { CorretoraView } from './CorretoraView';
-import { AssetsTable } from './AssetsTable';
-import { AddCorretoraModal } from '../Modals/AddCorretoraModal';
-import { AddAtivoModal } from '../Modals/AddAtivoModal';
-import { AddPosicaoModal } from '../Modals/AddPosicaoModal';
+import { resumirCarteira } from '../../utils/calculations';
+import { mapaCoresClasses } from '../../utils/cores';
+import { formatDataISO } from '../../utils/format';
+import { calcularRentabilidade } from '../../utils/performance';
+import { proventosPorMes } from '../../utils/proventos';
+import { AtivoModal } from '../Modals/AtivoModal';
+import type { AbaCadastros } from '../Modals/CadastrosModal';
+import { CadastrosModal } from '../Modals/CadastrosModal';
 import { ConfirmModal } from '../Modals/ConfirmModal';
+import { CorretoraModal } from '../Modals/CorretoraModal';
+import { ImportarB3Modal } from '../Modals/ImportarB3Modal';
+import { PosicaoModal } from '../Modals/PosicaoModal';
+import { ProventoModal } from '../Modals/ProventoModal';
+import { RelatorioIRModal } from '../Modals/RelatorioIRModal';
+import { TransacaoModal } from '../Modals/TransacaoModal';
 import { Button } from '../UI/Button';
-import { Card } from '../UI/Card';
-import type { ApiTokens } from '../../hooks/usePriceUpdater';
+import { useToast } from '../UI/Toast';
+import { AlocacaoCard } from './AlocacaoCard';
+import { AssetsTable } from './AssetsTable';
+import { CorretoraView } from './CorretoraView';
+import { EvolucaoPatrimonial } from './EvolucaoPatrimonial';
+import type { AcaoHeader } from './Header';
+import { Header } from './Header';
+import { KPICards } from './KPICards';
+import { Lancamentos } from './Lancamentos';
 
-type ActiveModal = 'corretora' | 'ativo' | 'posicao' | 'consolidar' | 'snapshot' | null;
+type ModalAberto =
+  | { tipo: 'corretora'; corretora?: Corretora; depois?: (id: string) => void }
+  | { tipo: 'ativo'; ativo?: Ativo; depois?: (id: string) => void }
+  | { tipo: 'posicao'; posicao?: Posicao; ativoId?: string; corretoraId?: string }
+  | { tipo: 'transacao'; ativoId?: string; corretoraId?: string }
+  | { tipo: 'provento'; ativoId?: string; corretoraId?: string }
+  | { tipo: 'cadastros'; aba?: AbaCadastros }
+  | { tipo: 'importarB3' }
+  | { tipo: 'ir' }
+  | {
+      tipo: 'confirmar';
+      titulo: string;
+      mensagem: React.ReactNode;
+      rotulo: string;
+      perigo?: boolean;
+      onConfirmar: () => void;
+    };
 
-function ApiSettings({
-  tokens,
-  onChange,
-}: {
-  tokens: ApiTokens;
-  onChange: (t: ApiTokens) => void;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const hasUS = !!tokens.finnhub;
-
+function PrimeirosPassos({ onAcao, temCadastros }: { onAcao: (a: AcaoHeader) => void; temCadastros: boolean }) {
   return (
-    <div className="relative">
-      <button
-        onClick={() => setExpanded((v) => !v)}
-        className="text-slate-500 hover:text-slate-300 text-xs flex items-center gap-1.5 transition-colors"
-        title="Configurar tokens de API"
-      >
-        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-            d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-        </svg>
-        APIs
-        {hasUS && (
-          <span className="text-emerald-500 text-xs">🇺🇸</span>
+    <section className="rounded-xl border border-sky-800/50 bg-sky-950/20 p-5 space-y-3">
+      <h2 className="text-sm font-semibold text-slate-200">Primeiros passos</h2>
+      <ol className="text-sm text-slate-400 space-y-1 list-decimal list-inside">
+        <li>Cadastre suas corretoras e ativos (ou importe tudo da planilha da B3).</li>
+        <li>Adicione as posições atuais ou lance as compras para o preço médio ser calculado.</li>
+        <li>Registre um snapshot do dia ou consolide o mês para acompanhar a evolução e a rentabilidade.</li>
+      </ol>
+      <div className="flex flex-wrap gap-2 pt-1">
+        <Button size="sm" variant="primary" onClick={() => onAcao('importarB3')}>
+          Importar planilha da B3
+        </Button>
+        <Button size="sm" onClick={() => onAcao('corretora')}>
+          Nova corretora
+        </Button>
+        <Button size="sm" onClick={() => onAcao('ativo')}>
+          Novo ativo
+        </Button>
+        {temCadastros && (
+          <Button size="sm" onClick={() => onAcao('cadastros')}>
+            Gerenciar cadastros
+          </Button>
         )}
-      </button>
-
-      {expanded && (
-        <div className="absolute right-0 top-7 w-80 bg-surface-1 border border-slate-700 rounded-xl p-4 shadow-2xl z-20 space-y-4">
-          {/* BRAPI */}
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-300">🇧🇷 BRAPI</span>
-              <span className="text-xs text-slate-600">brapi.dev</span>
-            </div>
-            <input
-              type="text"
-              value={tokens.brapi ?? ''}
-              onChange={(e) => onChange({ ...tokens, brapi: e.target.value || undefined })}
-              placeholder="Token opcional (mais limites)"
-              className="w-full bg-surface-0 border border-slate-600 rounded-lg px-3 py-1.5 text-xs mono text-slate-300 placeholder-slate-600 focus:outline-none focus:border-sky-500"
-            />
-            <p className="text-xs text-slate-600">Sem token: 15 req/min. Com token gratuito: 120 req/min.</p>
-          </div>
-
-          <div className="border-t border-slate-700" />
-
-          {/* Finnhub */}
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-300">🇺🇸 Finnhub</span>
-              <span className="text-xs text-slate-600">finnhub.io</span>
-            </div>
-            <input
-              type="text"
-              value={tokens.finnhub ?? ''}
-              onChange={(e) => onChange({ ...tokens, finnhub: e.target.value || undefined })}
-              placeholder="Token obrigatório para ativos US"
-              className="w-full bg-surface-0 border border-slate-600 rounded-lg px-3 py-1.5 text-xs mono text-slate-300 placeholder-slate-600 focus:outline-none focus:border-sky-500"
-            />
-            <p className="text-xs text-slate-600">
-              Gratuito em finnhub.io → 60 req/min. Necessário para Stocks e ETFs americanos.
-            </p>
-          </div>
-
-          <p className="text-xs text-slate-700">Tokens ficam apenas na memória da sessão.</p>
-        </div>
-      )}
-    </div>
+      </div>
+    </section>
   );
 }
 
-export function Dashboard() {
-  const { carteira, exportCarteira, consolidarMes, consolidarDia } = useCarteira();
-  const [activeModal, setActiveModal] = useState<ActiveModal>(null);
-  const [tokens, setTokens] = useState<ApiTokens>({
-    finnhub: import.meta.env.VITE_FINNHUB_TOKEN || undefined,
-    brapi: import.meta.env.VITE_BRAPI_TOKEN || undefined,
-  });
+export default function Dashboard() {
+  const {
+    carteira,
+    consolidarDia,
+    consolidarMes,
+    salvar,
+    salvarComo,
+    fecharCarteira,
+    temAlteracoesNaoSalvas,
+    statusAutosave,
+    removePosicao,
+    estornarTransacao,
+    avisosCarregamento,
+    limparAvisos,
+    desfazer,
+  } = useCarteira();
+  const { mostrar } = useToast();
+  const [modal, setModal] = useState<ModalAberto | null>(null);
+  const fechar = () => setModal(null);
 
-  const { rate: usdBrlRate, loading: rateLoading, error: rateError, refetch: refetchRate } =
-    useExchangeRate();
+  const temUS = useMemo(() => {
+    if (!carteira) return false;
+    const us = new Set(carteira.ativos.filter((a) => getMercado(a) === 'US').map((a) => a.id));
+    return carteira.posicoes.some((p) => us.has(p.ativo_id));
+  }, [carteira]);
+  const cambio = useExchangeRate(temUS);
 
-  if (!carteira) return null;
+  const resumo = useMemo(() => (carteira ? resumirCarteira(carteira, cambio.rate) : null), [carteira, cambio.rate]);
+  const cores = useMemo(() => mapaCoresClasses(carteira?.classes_ativos ?? []), [carteira?.classes_ativos]);
+  const rentabilidade = useMemo(() => {
+    if (!carteira) return { acumulado: 0, desde: null, periodos: 0 };
+    const meses = new Set(carteira.historico_patrimonial.map((h) => h.ano_mes)).size;
+    const periodicidade = meses >= 2 ? 'mensal' : 'diario';
+    const r = calcularRentabilidade(carteira, periodicidade, cambio.rate);
+    const inicio = r.serie[0]?.data;
+    return {
+      acumulado: r.acumulado,
+      periodos: r.periodos.filter((p) => p.retorno !== null).length,
+      desde: inicio ? formatDataISO(periodicidade === 'mensal' ? inicio.slice(0, 7) : inicio) : null,
+    };
+  }, [carteira, cambio.rate]);
+  const proventos12m = useMemo(
+    () => (carteira ? proventosPorMes(carteira, cambio.rate).reduce((acc, m) => acc + m.valor, 0) : 0),
+    [carteira, cambio.rate]
+  );
 
-  const hasUSAtivos = carteira.ativos.some((a) => a.mercado === 'US');
-  const historicoGeral = getHistoricoGeral(carteira);
+  if (!carteira || !resumo) return null;
 
-  // Patrimônio no header: usa BRL convertido quando há ativos US.
-  const patrimonioHeader =
-    hasUSAtivos && usdBrlRate !== null
-      ? calcularPatrimonioBRL(carteira, usdBrlRate)
-      : calcularPatrimonioTotal(carteira);
-
-  function handleConsolidar() {
-    consolidarMes(usdBrlRate ?? 1);
-    setActiveModal(null);
+  async function onSalvar(como = false) {
+    try {
+      const r = await (como ? salvarComo() : salvar());
+      if (r === 'salvo') mostrar('Carteira salva no arquivo.', 'sucesso');
+      else if (r === 'baixado') mostrar('Arquivo baixado. Guarde-o para abrir a carteira depois.', 'sucesso');
+    } catch (e) {
+      mostrar(e instanceof Error ? `Falha ao salvar: ${e.message}` : 'Falha ao salvar.', 'erro');
+    }
   }
 
-  function handleSnapshot() {
-    consolidarDia(usdBrlRate ?? 1);
-    setActiveModal(null);
+  function onAcao(acao: AcaoHeader) {
+    switch (acao) {
+      case 'snapshot':
+        consolidarDia(cambio.rate);
+        mostrar('Snapshot do dia registrado.', 'sucesso', { label: 'Desfazer', onClick: desfazer });
+        break;
+      case 'consolidar':
+        consolidarMes(cambio.rate);
+        mostrar('Mês consolidado no histórico.', 'sucesso', { label: 'Desfazer', onClick: desfazer });
+        break;
+      case 'corretora':
+        setModal({ tipo: 'corretora' });
+        break;
+      case 'ativo':
+        setModal({ tipo: 'ativo' });
+        break;
+      case 'cadastros':
+        setModal({ tipo: 'cadastros' });
+        break;
+      case 'importarB3':
+        setModal({ tipo: 'importarB3' });
+        break;
+      case 'ir':
+        setModal({ tipo: 'ir' });
+        break;
+      case 'salvarComo':
+        void onSalvar(true);
+        break;
+      case 'fechar':
+        if (temAlteracoesNaoSalvas) {
+          setModal({
+            tipo: 'confirmar',
+            titulo: 'Fechar carteira',
+            mensagem:
+              statusAutosave === 'salvo' ? (
+                <p>
+                  O arquivo está desatualizado. As alterações continuam salvas neste navegador e poderão ser
+                  restauradas, mas salve o arquivo para não depender disso.
+                </p>
+              ) : (
+                <p>Há alterações que não foram salvas e serão perdidas.</p>
+              ),
+            rotulo: 'Fechar mesmo assim',
+            perigo: statusAutosave !== 'salvo',
+            onConfirmar: fecharCarteira,
+          });
+        } else fecharCarteira();
+        break;
+    }
   }
+
+  function confirmarRemocao(item: PosicaoEnriquecida) {
+    setModal({
+      tipo: 'confirmar',
+      titulo: 'Remover posição',
+      mensagem: (
+        <p>
+          Remover <strong className="mono">{item.ativo.ticker}</strong> de {item.corretora.nome}? Lançamentos e
+          proventos já registrados são mantidos. Dá para desfazer com Ctrl+Z.
+        </p>
+      ),
+      rotulo: 'Remover',
+      perigo: true,
+      onConfirmar: () => removePosicao(item.posicao.ativo_id, item.posicao.corretora_id),
+    });
+  }
+
+  function confirmarEstorno(t: Transacao) {
+    const ticker = carteira!.ativos.find((a) => a.id === t.ativo_id)?.ticker ?? '';
+    setModal({
+      tipo: 'confirmar',
+      titulo: 'Estornar lançamento',
+      mensagem: (
+        <p>
+          O lançamento de {ticker} em {formatDataISO(t.data)} será apagado e a posição voltará ao estado anterior a ele.
+        </p>
+      ),
+      rotulo: 'Estornar',
+      perigo: true,
+      onConfirmar: () => {
+        try {
+          estornarTransacao(t.id);
+          mostrar('Lançamento estornado.', 'info', { label: 'Desfazer', onClick: desfazer });
+        } catch (e) {
+          mostrar(e instanceof Error ? e.message : 'Não foi possível estornar.', 'erro');
+        }
+      },
+    });
+  }
+
+  const novoAtivoDepois = (volta: (id: string) => void) => setModal({ tipo: 'ativo', depois: volta });
 
   return (
     <div className="min-h-screen bg-surface-0">
-      {/* Header */}
-      <header className="sticky top-0 z-10 bg-surface-0/90 backdrop-blur border-b border-slate-800">
-        <div className="max-w-screen-xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-7 h-7 rounded-lg bg-sky-600/20 flex items-center justify-center">
-              <svg className="w-4 h-4 text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
-                  d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-              </svg>
-            </div>
-            <span className="text-sm font-semibold text-slate-200 hidden sm:inline">
-              Gestão de Investimentos
-            </span>
-            <span className="mono text-xs text-slate-500 hidden md:inline">
-              {rateLoading && hasUSAtivos ? '…' : formatCurrency(patrimonioHeader)}
-            </span>
-            {/* Indicador de câmbio */}
-            {hasUSAtivos && (
-              <span className="hidden md:flex items-center gap-1 text-xs text-slate-600">
-                {rateLoading ? (
-                  <span>Buscando USD/BRL…</span>
-                ) : rateError ? (
-                  <button
-                    onClick={refetchRate}
-                    className="text-rose-500 hover:text-rose-400 flex items-center gap-1"
-                    title={rateError}
-                  >
-                    ⚠ USD/BRL indisponível — tentar novamente
-                  </button>
-                ) : usdBrlRate !== null ? (
-                  <span className="text-slate-600">
-                    🇺🇸 USD 1 = <span className="mono">{formatCurrency(usdBrlRate)}</span>
-                  </span>
-                ) : null}
-              </span>
-            )}
-          </div>
+      <Header
+        patrimonioBRL={resumo.patrimonioBRL}
+        valorUSDNaoConvertido={resumo.valorUSDNaoConvertido}
+        hasUSAtivos={resumo.hasUSAssets}
+        cambio={cambio}
+        onAcao={onAcao}
+        onSalvar={() => void onSalvar()}
+      />
 
-          <div className="flex items-center gap-2">
-            <ApiSettings tokens={tokens} onChange={setTokens} />
-            <Button size="sm" variant="ghost" onClick={() => setActiveModal('corretora')}>
-              + Corretora
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => setActiveModal('ativo')}>
-              + Ativo
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => setActiveModal('snapshot')}
-              title={`Gravar snapshot de hoje (${getCurrentData()}) no histórico diário`}>
-              📸 {getCurrentData()}
-            </Button>
-            <Button size="sm" variant="secondary" onClick={() => setActiveModal('consolidar')}
-              title={`Congelar snapshot de ${getCurrentAnoMes()} no histórico mensal`}>
-              Consolidar {getCurrentAnoMes()}
-            </Button>
-            <Button size="sm" variant="primary" onClick={exportCarteira}>
-              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                  d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-              </svg>
-              Exportar / Salvar
-            </Button>
-          </div>
-        </div>
-      </header>
-
-      {/* Aviso de moeda mista */}
-      {hasUSAtivos && !tokens.finnhub && (
-        <div className="max-w-screen-xl mx-auto px-4 sm:px-6 pt-4">
-          <div className="rounded-lg bg-sky-950/40 border border-sky-800/40 px-4 py-2.5 text-xs text-sky-300 flex items-center gap-2">
-            <span>ℹ</span>
-            Ativos americanos usarão <strong>Yahoo Finance</strong> (gratuito, sem token).
-            Se houver erro de CORS, configure o token <strong>Finnhub</strong> em ⚙ APIs como alternativa confiável.
-          </div>
-        </div>
-      )}
-
-      {/* Main content */}
       <main className="max-w-screen-xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-        <section className="space-y-4">
-          <KPICards
-            usdBrlRate={usdBrlRate}
-            rateLoading={rateLoading}
-            rateError={rateError}
+        {avisosCarregamento.length > 0 && (
+          <div
+            className="rounded-lg border border-amber-700/50 bg-amber-950/30 px-4 py-3 text-sm text-amber-200/90"
+            role="status"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="font-medium">O arquivo foi corrigido ao abrir:</p>
+                <ul className="mt-1 list-disc list-inside text-xs space-y-0.5">
+                  {avisosCarregamento.slice(0, 8).map((a) => (
+                    <li key={a}>{a}</li>
+                  ))}
+                  {avisosCarregamento.length > 8 && <li>… e mais {avisosCarregamento.length - 8}.</li>}
+                </ul>
+              </div>
+              <Button size="sm" variant="ghost" onClick={limparAvisos}>
+                OK
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {carteira.posicoes.length === 0 && (
+          <PrimeirosPassos
+            onAcao={onAcao}
+            temCadastros={carteira.ativos.length > 0 || carteira.corretoras.length > 0}
           />
-          <Card title="Evolução Patrimonial Geral">
-            <PatrimonyChart data={historicoGeral} title="" />
-          </Card>
-        </section>
+        )}
 
-        <section>
-          <CorretoraView usdBrlRate={usdBrlRate} rateLoading={rateLoading} />
-        </section>
+        <KPICards
+          resumo={resumo}
+          usdBrlRate={cambio.rate}
+          rateLoading={cambio.loading}
+          rateError={cambio.error}
+          rentabilidade={rentabilidade}
+          proventos12m={proventos12m}
+        />
 
-        <section>
-          <AssetsTable tokens={tokens} onAddPosicao={() => setActiveModal('posicao')} />
-        </section>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 min-w-0">
+            <EvolucaoPatrimonial carteira={carteira} />
+          </div>
+          <AlocacaoCard
+            alocacao={resumo.alocacao}
+            cores={cores}
+            onEditarMetas={() => setModal({ tipo: 'cadastros', aba: 'classes' })}
+          />
+        </div>
+
+        <AssetsTable
+          carteira={carteira}
+          resumo={resumo}
+          cores={cores}
+          onNovaPosicao={() => setModal({ tipo: 'posicao' })}
+          onEditarPosicao={(p) => setModal({ tipo: 'posicao', posicao: p })}
+          onLancar={(p) => setModal({ tipo: 'transacao', ativoId: p.ativo_id, corretoraId: p.corretora_id })}
+          onProvento={(p) => setModal({ tipo: 'provento', ativoId: p.ativo_id, corretoraId: p.corretora_id })}
+          onRemoverPosicao={confirmarRemocao}
+          onEditarAtivo={(a) => setModal({ tipo: 'ativo', ativo: a })}
+        />
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 min-w-0">
+            <Lancamentos
+              carteira={carteira}
+              usdBrlRate={cambio.rate}
+              onNovaTransacao={() => setModal({ tipo: 'transacao' })}
+              onNovoProvento={() => setModal({ tipo: 'provento' })}
+              onEstornar={confirmarEstorno}
+            />
+          </div>
+          <CorretoraView carteira={carteira} resumo={resumo} usdBrlRate={cambio.rate} rateLoading={cambio.loading} />
+        </div>
+
+        <footer className="text-center text-xs text-slate-600 pb-4">
+          Dados guardados no seu arquivo e neste navegador. Cotações: BRAPI, Finnhub, CoinGecko e AwesomeAPI.
+        </footer>
       </main>
 
-      <AddCorretoraModal open={activeModal === 'corretora'} onClose={() => setActiveModal(null)} />
-      <AddAtivoModal open={activeModal === 'ativo'} onClose={() => setActiveModal(null)} />
-      <AddPosicaoModal open={activeModal === 'posicao'} onClose={() => setActiveModal(null)} />
-      <ConfirmModal
-        open={activeModal === 'snapshot'}
-        onClose={() => setActiveModal(null)}
-        onConfirm={handleSnapshot}
-        title={`Snapshot Diário — ${getCurrentData()}`}
-        message={
-          hasUSAtivos && !usdBrlRate
-            ? `Cotação USD/BRL indisponível — valores US serão gravados sem conversão. Continuar?`
-            : `Grava (ou substitui) o snapshot de hoje (${getCurrentData()}) no histórico diário${hasUSAtivos && usdBrlRate ? ` (USD a ${formatCurrency(usdBrlRate)})` : ''}. Operação idempotente — pode ser repetida no mesmo dia. Continuar?`
-        }
-        confirmLabel="Gravar snapshot"
-        variant="primary"
-      />
-      <ConfirmModal
-        open={activeModal === 'consolidar'}
-        onClose={() => setActiveModal(null)}
-        onConfirm={handleConsolidar}
-        title="Consolidar Mês Atual"
-        message={
-          hasUSAtivos && !usdBrlRate
-            ? `Cotação USD/BRL indisponível — os valores US serão gravados sem conversão. Continuar assim mesmo?`
-            : `Grava (ou sobrescreve) o snapshot de ${getCurrentAnoMes()} no histórico mensal${hasUSAtivos && usdBrlRate ? ` (USD a ${formatCurrency(usdBrlRate)})` : ''}. Operação idempotente. Continuar?`
-        }
-        confirmLabel="Consolidar"
-        variant="primary"
-      />
+      {/* Modais: montados só quando abertos, para começarem sempre com o estado limpo. */}
+      {modal?.tipo === 'corretora' && (
+        <CorretoraModal
+          open
+          onClose={fechar}
+          corretora={modal.corretora}
+          onCriada={(id) => (modal.depois ? modal.depois(id) : mostrar('Corretora adicionada.', 'sucesso'))}
+        />
+      )}
+      {modal?.tipo === 'ativo' && (
+        <AtivoModal
+          open
+          onClose={fechar}
+          ativo={modal.ativo}
+          onCriado={(id) => (modal.depois ? modal.depois(id) : setModal({ tipo: 'posicao', ativoId: id }))}
+        />
+      )}
+      {modal?.tipo === 'posicao' && (
+        <PosicaoModal
+          open
+          onClose={fechar}
+          posicao={modal.posicao}
+          ativoIdInicial={modal.ativoId}
+          corretoraIdInicial={modal.corretoraId}
+          onNovoAtivo={() =>
+            novoAtivoDepois((id) => setModal({ tipo: 'posicao', ativoId: id, corretoraId: modal.corretoraId }))
+          }
+          onNovaCorretora={() =>
+            setModal({
+              tipo: 'corretora',
+              depois: (id) => setModal({ tipo: 'posicao', ativoId: modal.ativoId, corretoraId: id }),
+            })
+          }
+        />
+      )}
+      {modal?.tipo === 'transacao' && (
+        <TransacaoModal
+          open
+          onClose={fechar}
+          ativoIdInicial={modal.ativoId}
+          corretoraIdInicial={modal.corretoraId}
+          usdBrlRate={cambio.rate}
+          onRegistrada={(msg) => mostrar(msg, 'sucesso', { label: 'Desfazer', onClick: desfazer })}
+        />
+      )}
+      {modal?.tipo === 'provento' && (
+        <ProventoModal
+          open
+          onClose={fechar}
+          ativoIdInicial={modal.ativoId}
+          corretoraIdInicial={modal.corretoraId}
+          usdBrlRate={cambio.rate}
+          onRegistrado={(msg) => mostrar(msg, 'sucesso', { label: 'Desfazer', onClick: desfazer })}
+        />
+      )}
+      {modal?.tipo === 'cadastros' && (
+        <CadastrosModal
+          open
+          onClose={fechar}
+          abaInicial={modal.aba}
+          cores={cores}
+          onEditarAtivo={(a) => setModal({ tipo: 'ativo', ativo: a })}
+          onNovoAtivo={() => novoAtivoDepois(() => setModal({ tipo: 'cadastros', aba: 'ativos' }))}
+        />
+      )}
+      {modal?.tipo === 'importarB3' && (
+        <ImportarB3Modal
+          open
+          onClose={fechar}
+          onImportado={(msg) => mostrar(msg, 'sucesso', { label: 'Desfazer', onClick: desfazer })}
+        />
+      )}
+      {modal?.tipo === 'ir' && <RelatorioIRModal open onClose={fechar} usdBrlRate={cambio.rate} />}
+      {modal?.tipo === 'confirmar' && (
+        <ConfirmModal
+          open
+          onClose={fechar}
+          onConfirm={modal.onConfirmar}
+          title={modal.titulo}
+          message={modal.mensagem}
+          confirmLabel={modal.rotulo}
+          variant={modal.perigo ? 'danger' : 'primary'}
+        />
+      )}
     </div>
   );
 }

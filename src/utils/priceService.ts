@@ -1,3 +1,7 @@
+import type { Ativo } from '../types/schema';
+import { getFonteCotacao, getMercado } from '../types/schema';
+import type { ApiTokens } from './storage';
+
 export class PriceFetchError extends Error {
   constructor(
     public readonly ticker: string,
@@ -8,154 +12,120 @@ export class PriceFetchError extends Error {
   }
 }
 
-// ─── BRAPI (mercado BR) ────────────────────────────────────────────────────
+const TIMEOUT_MS = 8000;
+
+async function buscarJSON<T>(url: string, ticker: string, fonte: string): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+  } catch (err) {
+    const timeout = err instanceof DOMException && err.name === 'TimeoutError';
+    throw new PriceFetchError(
+      ticker,
+      timeout ? `${fonte}: tempo esgotado ao buscar ${ticker}.` : `${fonte}: falha de rede ao buscar ${ticker}.`
+    );
+  }
+  if (response.status === 401 || response.status === 403) {
+    throw new PriceFetchError(ticker, `${fonte}: token inválido ou sem permissão (HTTP ${response.status}).`);
+  }
+  if (response.status === 429) {
+    throw new PriceFetchError(ticker, `${fonte}: limite de requisições atingido. Tente em instantes.`);
+  }
+  if (!response.ok) {
+    throw new PriceFetchError(ticker, `${fonte}: HTTP ${response.status} para ${ticker}.`);
+  }
+  return (await response.json()) as T;
+}
+
+// ─── BRAPI (mercado BR, BRL) ─────────────────────────────────────────────────
 
 const BRAPI_BASE = 'https://brapi.dev/api/quote';
 
-export interface BrapiQuoteResult {
-  symbol: string;
-  regularMarketPrice: number;
-  regularMarketChangePercent: number;
+interface BrapiResponse {
+  results?: Array<{ symbol: string; regularMarketPrice?: number }>;
 }
 
-export async function fetchBrapiQuote(
-  ticker: string,
-  token?: string
-): Promise<BrapiQuoteResult> {
+export async function fetchBrapiQuote(ticker: string, token?: string): Promise<number> {
   const url = new URL(`${BRAPI_BASE}/${encodeURIComponent(ticker)}`);
   if (token) url.searchParams.set('token', token);
-
-  const response = await fetch(url.toString(), { signal: AbortSignal.timeout(8000) });
-
-  if (!response.ok) {
-    throw new PriceFetchError(ticker, `BRAPI HTTP ${response.status} para ${ticker}`);
+  const data = await buscarJSON<BrapiResponse>(url.toString(), ticker, 'BRAPI');
+  const preco = data?.results?.[0]?.regularMarketPrice;
+  if (typeof preco !== 'number' || !(preco > 0)) {
+    throw new PriceFetchError(ticker, `BRAPI: cotação indisponível para ${ticker}.`);
   }
-
-  const data = (await response.json()) as { results?: BrapiQuoteResult[] };
-  const result = data?.results?.[0];
-
-  if (!result || typeof result.regularMarketPrice !== 'number') {
-    throw new PriceFetchError(ticker, `Dados indisponíveis no BRAPI para ${ticker}`);
-  }
-
-  return {
-    symbol: result.symbol,
-    regularMarketPrice: result.regularMarketPrice,
-    regularMarketChangePercent: result.regularMarketChangePercent ?? 0,
-  };
+  return preco;
 }
 
-// ─── Yahoo Finance (mercado US — sem token, sujeito a CORS) ───────────────
+// ─── Finnhub (mercado US, USD) ───────────────────────────────────────────────
 
-const YAHOO_BASE = 'https://query1.finance.yahoo.com/v7/finance/quote';
-
-export interface YahooQuoteResult {
-  symbol: string;
-  currentPrice: number;
-  changePercent: number;
-}
-
-interface YahooRaw {
-  quoteResponse?: {
-    result?: Array<{
-      symbol: string;
-      regularMarketPrice: number;
-      regularMarketChangePercent: number;
-    }>;
-    error?: { description: string } | null;
-  };
-}
-
-export async function fetchYahooQuote(ticker: string): Promise<YahooQuoteResult> {
-  const url = new URL(YAHOO_BASE);
-  url.searchParams.set('symbols', ticker);
-  url.searchParams.set('lang', 'en');
-  url.searchParams.set('region', 'US');
-
-  let response: Response;
-  try {
-    response = await fetch(url.toString(), { signal: AbortSignal.timeout(8000) });
-  } catch (err) {
-    // TypeError de rede quase sempre significa bloqueio de CORS
-    const isCors =
-      err instanceof TypeError && err.message.toLowerCase().includes('fetch');
-    throw new PriceFetchError(
-      ticker,
-      isCors
-        ? `Yahoo Finance bloqueado por CORS neste navegador. Use o token Finnhub como alternativa.`
-        : `Falha de rede ao buscar ${ticker} no Yahoo Finance.`
-    );
-  }
-
-  if (!response.ok) {
-    throw new PriceFetchError(ticker, `Yahoo Finance HTTP ${response.status} para ${ticker}`);
-  }
-
-  const data = (await response.json()) as YahooRaw;
-  const result = data?.quoteResponse?.result?.[0];
-
-  if (!result || typeof result.regularMarketPrice !== 'number') {
-    throw new PriceFetchError(ticker, `Símbolo "${ticker}" não encontrado no Yahoo Finance.`);
-  }
-
-  return {
-    symbol: result.symbol,
-    currentPrice: result.regularMarketPrice,
-    changePercent: result.regularMarketChangePercent ?? 0,
-  };
-}
-
-// ─── Finnhub (mercado US) ──────────────────────────────────────────────────
-
-const FINNHUB_BASE = 'https://finnhub.io/api/v1';
-
-export interface FinnhubQuoteResult {
-  symbol: string;
-  currentPrice: number;
-  changePercent: number;
-}
+const FINNHUB_BASE = 'https://finnhub.io/api/v1/quote';
 
 interface FinnhubRawQuote {
-  c: number;  // current price
-  d: number;  // change
-  dp: number; // change percent
-  h: number;  // high
-  l: number;  // low
-  o: number;  // open
-  pc: number; // previous close
+  c?: number; // preço atual
 }
 
-export async function fetchFinnhubQuote(
-  symbol: string,
-  token: string
-): Promise<FinnhubQuoteResult> {
+export async function fetchFinnhubQuote(symbol: string, token?: string): Promise<number> {
   if (!token) {
-    throw new PriceFetchError(symbol, 'Token Finnhub não configurado. Adicione seu token nas configurações.');
+    throw new PriceFetchError(symbol, 'Configure o token Finnhub em ⚙ Configurações para cotar ativos dos EUA.');
   }
-
-  const url = new URL(`${FINNHUB_BASE}/quote`);
+  const url = new URL(FINNHUB_BASE);
   url.searchParams.set('symbol', symbol);
   url.searchParams.set('token', token);
-
-  const response = await fetch(url.toString(), { signal: AbortSignal.timeout(8000) });
-
-  if (!response.ok) {
-    throw new PriceFetchError(symbol, `Finnhub HTTP ${response.status} para ${symbol}`);
+  const data = await buscarJSON<FinnhubRawQuote>(url.toString(), symbol, 'Finnhub');
+  // Finnhub retorna c=0 quando o símbolo não existe.
+  if (typeof data?.c !== 'number' || !(data.c > 0)) {
+    throw new PriceFetchError(symbol, `Finnhub: símbolo "${symbol}" não encontrado (ex.: AAPL, VOO).`);
   }
+  return data.c;
+}
 
-  const data = (await response.json()) as FinnhubRawQuote;
+// ─── CoinGecko (cripto, BRL ou USD) ──────────────────────────────────────────
 
-  // Finnhub retorna c=0 quando o símbolo não é encontrado
-  if (!data || typeof data.c !== 'number' || data.c === 0) {
+const COINGECKO_BASE = 'https://api.coingecko.com/api/v3/simple/price';
+
+export async function fetchCoinGeckoQuote(id: string, moeda: 'brl' | 'usd', demoKey?: string): Promise<number> {
+  const url = new URL(COINGECKO_BASE);
+  url.searchParams.set('ids', id.toLowerCase());
+  url.searchParams.set('vs_currencies', moeda);
+  if (demoKey) url.searchParams.set('x_cg_demo_api_key', demoKey);
+  const data = await buscarJSON<Record<string, Record<string, number>>>(url.toString(), id, 'CoinGecko');
+  const preco = data?.[id.toLowerCase()]?.[moeda];
+  if (typeof preco !== 'number' || !(preco > 0)) {
     throw new PriceFetchError(
-      symbol,
-      `Símbolo "${symbol}" não encontrado no Finnhub. Verifique o ticker (ex: AAPL, VOO, XLK).`
+      id,
+      `CoinGecko: moeda "${id}" não encontrada. Use o id da CoinGecko (ex.: bitcoin, ethereum).`
     );
   }
+  return preco;
+}
 
-  return {
-    symbol,
-    currentPrice: data.c,
-    changePercent: data.dp ?? 0,
-  };
+// ─── Roteamento por ativo ────────────────────────────────────────────────────
+
+export const NOMES_FONTE: Record<ReturnType<typeof getFonteCotacao>, string> = {
+  brapi: 'BRAPI',
+  finnhub: 'Finnhub',
+  coingecko: 'CoinGecko',
+};
+
+/** Indica se é possível cotar o ativo com os tokens atuais (e por quê não). */
+export function verificarCotavel(ativo: Ativo, tokens: ApiTokens): { ok: boolean; motivo?: string } {
+  if (ativo.atualizacao !== 'automatica') return { ok: false, motivo: 'Atualização manual' };
+  if (getFonteCotacao(ativo) === 'finnhub' && !tokens.finnhub) {
+    return { ok: false, motivo: 'Configure o token Finnhub em ⚙ Configurações' };
+  }
+  return { ok: true };
+}
+
+/** Busca o preço atual do ativo na moeda do seu mercado. */
+export async function buscarPreco(ativo: Ativo, tokens: ApiTokens): Promise<number> {
+  const codigo = (ativo.codigo_cotacao || ativo.ticker).trim();
+  switch (getFonteCotacao(ativo)) {
+    case 'finnhub':
+      return fetchFinnhubQuote(codigo, tokens.finnhub);
+    case 'coingecko':
+      return fetchCoinGeckoQuote(codigo, getMercado(ativo) === 'US' ? 'usd' : 'brl', tokens.coingecko);
+    case 'brapi':
+    default:
+      return fetchBrapiQuote(codigo, tokens.brapi);
+  }
 }

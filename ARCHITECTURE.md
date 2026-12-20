@@ -1,165 +1,125 @@
-# Arquitetura — Sistema de Gestão Financeira Pessoal
+# Arquitetura
 
-## Árvore de Diretórios
+Aplicação estática (SPA) sem backend. O estado da carteira vive num `useReducer` e é persistido em três lugares:
+o arquivo JSON do usuário (fonte da verdade), uma cópia automática no IndexedDB e, opcionalmente, preferências e
+tokens no `localStorage`.
+
+## Diretórios
 
 ```
-personal-finance/
-├── index.html                        # Entry point HTML
-├── package.json
-├── vite.config.ts                    # Build config: base='./', chunking
-├── tsconfig.json
-├── tailwind.config.js                # Dark palette surface-0..3
-├── postcss.config.js
-├── .gitignore
-│
-├── deploy/
-│   ├── deploy-aws.sh                 # S3 + public policy + website hosting
-│   └── deploy-azure.sh              # Storage Account + $web container
-│
-└── src/
-    ├── main.tsx                      # React root mount
-    ├── App.tsx                       # Router: FileHandler | Dashboard
-    ├── index.css                     # Tailwind + global tokens
-    │
-    ├── types/
-    │   └── schema.ts                 # Interfaces que mapeiam o JSON schema
-    │
-    ├── utils/
-    │   ├── calculations.ts           # Funções puras: patrimônio, L/P, alocação
-    │   ├── fileHandler.ts            # FileReader import + Blob export
-    │   └── priceService.ts           # BRAPI fetch + PriceFetchError
-    │
-    ├── context/
-    │   └── CarteiraContext.tsx       # useReducer + Provider + useCarteira()
-    │
-    ├── hooks/
-    │   └── usePriceUpdater.ts        # Status/loading por ativo para BRAPI
-    │
-    └── components/
-        ├── UI/
-        │   ├── Button.tsx            # Variantes: primary|secondary|danger|ghost
-        │   ├── Card.tsx              # Container com title + action slot
-        │   ├── Badge.tsx             # Cor determinística por hash do id
-        │   └── Modal.tsx             # Overlay com ESC + click-outside
-        │
-        ├── FileHandler/
-        │   └── FileHandler.tsx       # Tela de bloqueio: import | new wallet
-        │
-        ├── Dashboard/
-        │   ├── Dashboard.tsx         # Layout das 3 zonas + header sticky
-        │   ├── KPICards.tsx          # Patrimônio, L/P, alocação por classe
-        │   ├── PatrimonyChart.tsx    # Recharts LineChart responsivo
-        │   ├── CorretoraView.tsx     # Tabs por corretora + gráfico dedicado
-        │   └── AssetsTable.tsx       # Tabela filtrável + preço manual inline
-        │
-        └── Modals/
-            ├── AddCorretoraModal.tsx
-            ├── AddAtivoModal.tsx
-            ├── AddPosicaoModal.tsx
-            └── ConfirmModal.tsx      # Consolidar mês (ação idempotente)
+src/
+├── main.tsx, App.tsx            # Providers (Config > Toast > Carteira); Dashboard carregado sob demanda
+├── index.css                    # Tailwind + modo privacidade (.sensivel) + ações de linha
+├── types/schema.ts              # Tipos do JSON (versão 1.2) e helpers (getMercado, getModoClasse…)
+├── context/
+│   ├── ConfigContext.tsx        # Preferências (autosave, privacidade) e tokens das APIs
+│   ├── CarteiraContext.tsx      # Estado, autosave, arquivo, atalhos de teclado
+│   └── carteiraReducer.ts       # Ações puras + desfazer/refazer (50 passos, agrupamento)
+├── hooks/
+│   ├── usePriceUpdater.ts       # Cotação individual e em lote (intervalo entre requisições, cancelável)
+│   └── useExchangeRate.ts       # USD/BRL só quando há posições nos EUA
+├── utils/                       # Funções puras, cobertas por testes (*.test.ts)
+│   ├── validation.ts            # zod: validação, migração de versões antigas e integridade referencial
+│   ├── calculations.ts          # Posições enriquecidas, resumo, alocação, séries históricas
+│   ├── transactions.ts          # Compra/venda/aporte/resgate, preço e câmbio médios, estorno
+│   ├── performance.ts           # Rentabilidade (Dietz modificado encadeado / TWR)
+│   ├── benchmarks.ts            # CDI (BCB SGS 12) e Ibovespa (BRAPI)
+│   ├── rebalance.ts             # Sugestão de aporte pelas metas
+│   ├── ir.ts                    # Bens e direitos, apuração mensal, proventos
+│   ├── b3Import.ts, planilha.ts # Leitura e aplicação da planilha de posição da B3
+│   ├── priceService.ts          # BRAPI, Finnhub, CoinGecko
+│   ├── storage.ts               # IndexedDB e localStorage
+│   ├── fileHandler.ts           # File System Access API com fallback de download
+│   ├── format.ts, dates.ts, csv.ts, cores.ts, id.ts, proventos.ts
+└── components/
+    ├── UI/                      # Button, Card, Modal (foco preso), Menu, Toast, Campo, Segmentado, ícones…
+    ├── Charts/                  # Linhas, área empilhada, rosca, barras (Recharts)
+    ├── FileHandler/             # Tela inicial: abrir, restaurar cópia local, nova carteira
+    ├── Dashboard/               # Header, KPIs, evolução, alocação, posições, lançamentos, rentabilidade
+    └── Modals/                  # Ativo, corretora, posição, lançamento, provento, cadastros, B3, IR, confirmação
 ```
 
----
-
-## Schema TypeScript → JSON
+## Modelo de dados (resumo)
 
 ```typescript
-// src/types/schema.ts
-
 interface CarteiraSchema {
-  versao_schema: string;         // "1.0"
-  ultima_atualizacao: string;    // ISO 8601
-  corretoras: Corretora[];
-  classes_ativos: ClasseAtivo[];
-  ativos: Ativo[];
-  posicoes: Posicao[];
-  historico_patrimonial: HistoricoPatrimonial[];
+  versao_schema: '1.2';
+  ultima_atualizacao: string;
+  corretoras: { id; nome }[];
+  classes_ativos: { id; nome; modo?: 'quantidade' | 'valor'; meta_percentual? }[];
+  ativos: { id; ticker; nome; classe_id; atualizacao; mercado?: 'BR' | 'US'; fonte_cotacao?; codigo_cotacao? }[];
+  posicoes: {
+    ativo_id;
+    corretora_id;
+    quantidade;
+    preco_medio;
+    preco_atual_cache;
+    preco_atualizado_em?;
+    cotacao_media_usd_brl?;
+  }[];
+  historico_patrimonial: { ano_mes; corretora_id; valor_total /* BRL */; cotacao_usd_brl? }[];
+  historico_diario: { data; corretora_id; valor_total /* BRL */; cotacao_usd_brl? }[];
+  transacoes: {
+    id;
+    data;
+    tipo;
+    ativo_id;
+    corretora_id;
+    quantidade;
+    preco;
+    taxas;
+    cotacao_usd_brl?;
+    lucro_realizado?;
+    lucro_realizado_brl?;
+    posicao_anterior;
+    observacao?;
+  }[];
+  proventos: { id; data; tipo; ativo_id; corretora_id; valor; cotacao_usd_brl? }[];
 }
-
-interface Corretora        { id: string; nome: string }
-interface ClasseAtivo      { id: string; nome: string }
-interface Ativo            { id: string; ticker: string; nome: string; classe_id: string; atualizacao: 'automatica' | 'manual' }
-interface Posicao          { ativo_id: string; corretora_id: string; quantidade: number; preco_medio: number; preco_atual_cache: number }
-interface HistoricoPatrimonial { ano_mes: string; corretora_id: string; valor_total: number }
 ```
 
----
+Convenções:
 
-## Fluxo de Dados
+- **Mercado define a moeda** (BR = R$, US = US$), independentemente da fonte de cotação.
+- **Classe por valor** (renda fixa, fundos, previdência): `quantidade = 1`, `preco_atual_cache` = saldo e
+  `preco_medio` = valor aplicado. Em qualquer modo, `preco_medio = 0` significa custo desconhecido e a posição fica
+  fora do cálculo de lucro.
+- **Histórico sempre em BRL**: posições em dólar são convertidas pelo câmbio do dia do snapshot (registrado junto).
+- **Transações guardam o estado anterior** da posição, o que permite estornar o último lançamento e reconstruir a
+  posição em qualquer data (usado no relatório de IR).
+- Arquivos de versões anteriores são migrados ao abrir; registros órfãos ou duplicados são descartados com aviso.
+
+## Fluxo
 
 ```
-FileReader API ──► parseCarteiraFile() ──► validateCarteiraSchema()
-                                                │
-                                          loadCarteira()
-                                                │
-                                       CarteiraContext (useReducer)
-                                       ┌────────┴────────┐
-                               UI Components         Blob Export
-                               (read state)     exportCarteiraAsJSON()
+Arquivo JSON ─► validarCarteira (zod + migração + integridade) ─► LOAD_CARTEIRA
+                                                                     │
+                     ┌───────────── carteiraReducer (puro, com desfazer) ─────────────┐
+                     │                                                                 │
+              Componentes (resumirCarteira em useMemo)        Autosave (IndexedDB, 600 ms)
+                     │                                                                 │
+              Ações do usuário ─► dispatch                     Salvar ─► mesmo arquivo ou download
 ```
 
----
+## Decisões
 
-## Princípios Aplicados
+| Tema             | Decisão                                                                                   |
+| ---------------- | ----------------------------------------------------------------------------------------- |
+| Tokens           | Informados pelo usuário e guardados só no navegador; nunca no build publicado             |
+| Persistência     | Autosave local + aviso de alterações não salvas; o arquivo continua sendo a fonte oficial |
+| Cotações em lote | Sequenciais com intervalo, num único passo de desfazer                                    |
+| Rentabilidade    | Fluxos vêm dos lançamentos; ajustes manuais de posição aparecem como ganho/perda          |
+| Gráficos         | Paleta categórica validada para daltonismo no fundo escuro; cor segue a entidade          |
+| Bundle           | Recharts e React em chunks próprios; painel e leitor de Excel carregados sob demanda      |
+| Offline          | Service worker (vite-plugin-pwa) guarda só os arquivos do app; cotações vão sempre à rede |
 
-| Princípio       | Implementação                                                              |
-|-----------------|----------------------------------------------------------------------------|
-| **SRP**         | `calculations.ts` só calcula; `fileHandler.ts` só faz I/O                 |
-| **OCP**         | Novos tipos de ativo não exigem mudança no contexto — apenas no schema     |
-| **Imutabilidade** | Reducer retorna sempre novos objetos; sem mutação direta de estado       |
-| **Pure functions** | Todas as funções de cálculo são puras e testáveis em isolamento         |
-| **Separação UI/lógica** | Context não importa nenhum componente; componentes não calculam  |
-| **Cache de preços** | `preco_atual_cache` persiste no JSON; BRAPI só chamada sob demanda     |
-| **Histórico imutável** | Consolidar mês sobrescreve apenas o mês corrente, nunca o passado   |
+## Testes
 
----
+`npm test` roda os testes unitários das funções puras (cálculos, transações, validação/migração, reducer,
+importação da B3, rentabilidade, IR, formatação). A interface foi verificada manualmente no navegador.
 
-## Build e Deploy
+## Deploy
 
-### Build
-
-```bash
-cd personal-finance
-npm install
-npm run build       # gera /dist otimizado com chunks separados
-```
-
-### AWS S3
-
-```bash
-chmod +x deploy/deploy-aws.sh
-./deploy/deploy-aws.sh meu-bucket-finance us-east-1
-```
-
-O script:
-1. Cria o bucket S3
-2. Desabilita Block Public Access
-3. Aplica a política `s3:GetObject` para `*`
-4. Ativa Static Website Hosting com `index.html` como error document (SPA routing)
-5. Sincroniza `/dist` com cache-control adequado:
-   - `index.html` → `no-cache` (sempre a versão mais recente)
-   - Assets com hash → `max-age=31536000, immutable` (cache de 1 ano)
-
-### Azure Storage
-
-```bash
-chmod +x deploy/deploy-azure.sh
-./deploy/deploy-azure.sh personal-finance-rg meuaccount brazilsouth
-```
-
-O script:
-1. Cria o Resource Group
-2. Cria a Storage Account (Standard_LRS)
-3. Ativa Static Website no contêiner `$web`
-4. Sobe os arquivos com `az storage blob upload-batch`
-5. Reaplica `index.html` com `no-cache`
-
----
-
-## Integração de Preços (BRAPI)
-
-- Endpoint: `https://brapi.dev/api/quote/{TICKER}`
-- Ativos com `atualizacao = "automatica"`: botão ↻ na tabela dispara `fetchQuote()`
-- Ativos com `atualizacao = "manual"`: campo inline editável na coluna "Preço Atual"
-- Token opcional via painel de configurações no header (não persiste — sessão apenas)
-- Timeout de 8s via `AbortSignal.timeout()`; erros mostrados por ativo sem travar a UI
+- **GitHub Pages**: `.github/workflows/deploy.yml` (push na `main`), com testes antes do build.
+- **AWS S3** e **Azure Storage**: scripts em `deploy/`. `index.html`, `sw.js` e o manifesto são enviados sem cache
+  para que o app instalado receba atualizações; os demais assets têm hash no nome e cache de 1 ano.
