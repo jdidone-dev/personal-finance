@@ -1,312 +1,388 @@
-import React, { createContext, useContext, useReducer, useCallback } from 'react';
-import { v4 as uuidv4 } from 'uuid';
-import type { CarteiraSchema, Corretora, ClasseAtivo, Ativo, Posicao } from '../types/schema';
-import { createEmptyCarteira, exportCarteiraAsJSON } from '../utils/fileHandler';
-import { getCurrentAnoMes, getCurrentData, enrichPosicoes } from '../utils/calculations';
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+import type { Ativo, CarteiraSchema, ClasseAtivo, Posicao, Provento } from '../types/schema';
+import { gerarId } from '../utils/id';
+import { getCurrentAnoMes, getCurrentData } from '../utils/dates';
+import type { ArquivoAberto } from '../utils/fileHandler';
+import {
+  NOME_ARQUIVO_PADRAO,
+  baixarCarteira,
+  salvarComoArquivo,
+  salvarNoArquivo,
+  suportaFileSystemAccess,
+} from '../utils/fileHandler';
+import type { AutosaveRegistro } from '../utils/storage';
+import {
+  gravarAutosave,
+  gravarHandleArquivo,
+  lerAutosave,
+  lerHandleArquivo,
+  limparDadosLocais,
+} from '../utils/storage';
+import type { NovaTransacao } from '../utils/transactions';
+import { estornarTransacao, simularTransacao } from '../utils/transactions';
+import { useConfig } from './ConfigContext';
+import type { CarteiraAction } from './carteiraReducer';
+import { carteiraReducer, initialState, podeDesfazer, podeRefazer } from './carteiraReducer';
 
-interface CarteiraState {
-  carteira: CarteiraSchema | null;
-}
-
-type CarteiraAction =
-  | { type: 'LOAD_CARTEIRA'; payload: CarteiraSchema }
-  | { type: 'NEW_CARTEIRA' }
-  | { type: 'ADD_CORRETORA'; payload: Omit<Corretora, 'id'> }
-  | { type: 'ADD_CLASSE_ATIVO'; payload: Omit<ClasseAtivo, 'id'> }
-  | { type: 'ADD_ATIVO'; payload: Omit<Ativo, 'id'> }
-  | { type: 'UPSERT_POSICAO'; payload: Posicao }
-  | { type: 'UPDATE_POSICAO'; payload: { ativo_id: string; corretora_id: string; updates: Partial<Posicao> } }
-  | { type: 'UPDATE_PRECO_CACHE'; payload: { ativo_id: string; preco: number } }
-  | { type: 'CONSOLIDAR_MES'; payload: { usdBrlRate: number } }
-  | { type: 'CONSOLIDAR_DIA'; payload: { usdBrlRate: number } }
-  | { type: 'REMOVE_POSICAO'; payload: { ativo_id: string; corretora_id: string } }
-  | { type: 'REMOVE_ATIVO'; payload: string }
-  | { type: 'REMOVE_CORRETORA'; payload: string };
-
-function reducer(state: CarteiraState, action: CarteiraAction): CarteiraState {
-  const c = state.carteira;
-
-  switch (action.type) {
-    case 'LOAD_CARTEIRA':
-      return { carteira: action.payload };
-
-    case 'NEW_CARTEIRA':
-      return { carteira: createEmptyCarteira() };
-
-    case 'ADD_CORRETORA':
-      if (!c) return state;
-      return {
-        carteira: {
-          ...c,
-          corretoras: [...c.corretoras, { ...action.payload, id: uuidv4() }],
-        },
-      };
-
-    case 'ADD_CLASSE_ATIVO':
-      if (!c) return state;
-      return {
-        carteira: {
-          ...c,
-          classes_ativos: [...c.classes_ativos, { ...action.payload, id: uuidv4() }],
-        },
-      };
-
-    case 'ADD_ATIVO':
-      if (!c) return state;
-      return {
-        carteira: {
-          ...c,
-          ativos: [...c.ativos, { ...action.payload, id: uuidv4() }],
-        },
-      };
-
-    case 'UPSERT_POSICAO': {
-      if (!c) return state;
-      const idx = c.posicoes.findIndex(
-        (p) =>
-          p.ativo_id === action.payload.ativo_id &&
-          p.corretora_id === action.payload.corretora_id
-      );
-      const posicoes =
-        idx >= 0
-          ? c.posicoes.map((p, i) => (i === idx ? action.payload : p))
-          : [...c.posicoes, action.payload];
-      return { carteira: { ...c, posicoes } };
-    }
-
-    case 'UPDATE_POSICAO': {
-      if (!c) return state;
-      const { ativo_id, corretora_id, updates } = action.payload;
-      return {
-        carteira: {
-          ...c,
-          posicoes: c.posicoes.map((p) =>
-            p.ativo_id === ativo_id && p.corretora_id === corretora_id
-              ? { ...p, ...updates }
-              : p
-          ),
-        },
-      };
-    }
-
-    case 'UPDATE_PRECO_CACHE': {
-      if (!c) return state;
-      const { ativo_id, preco } = action.payload;
-      return {
-        carteira: {
-          ...c,
-          posicoes: c.posicoes.map((p) =>
-            p.ativo_id === ativo_id ? { ...p, preco_atual_cache: preco } : p
-          ),
-        },
-      };
-    }
-
-    case 'CONSOLIDAR_MES': {
-      if (!c) return state;
-      const anoMes = getCurrentAnoMes();
-      const { usdBrlRate } = action.payload;
-
-      // Agrega por corretora convertendo posições USD para BRL pela cotação do dia.
-      const porCorretora: Record<string, number> = {};
-      enrichPosicoes(c).forEach((p) => {
-        const id = p.posicao.corretora_id;
-        const valor = p.ativo.mercado === 'US' ? p.valorTotal * usdBrlRate : p.valorTotal;
-        porCorretora[id] = (porCorretora[id] ?? 0) + valor;
-      });
-
-      const novasEntradas = Object.entries(porCorretora).map(
-        ([corretora_id, valor_total]) => ({ ano_mes: anoMes, corretora_id, valor_total })
-      );
-
-      const historicoPrevio = c.historico_patrimonial.filter((h) => h.ano_mes !== anoMes);
-
-      return {
-        carteira: {
-          ...c,
-          historico_patrimonial: [...historicoPrevio, ...novasEntradas].sort((a, b) =>
-            a.ano_mes.localeCompare(b.ano_mes)
-          ),
-        },
-      };
-    }
-
-    case 'CONSOLIDAR_DIA': {
-      if (!c) return state;
-      const data = getCurrentData();
-      const { usdBrlRate } = action.payload;
-
-      const porCorretora: Record<string, number> = {};
-      enrichPosicoes(c).forEach((p) => {
-        const id = p.posicao.corretora_id;
-        const valor = p.ativo.mercado === 'US' ? p.valorTotal * usdBrlRate : p.valorTotal;
-        porCorretora[id] = (porCorretora[id] ?? 0) + valor;
-      });
-
-      const novasEntradas = Object.entries(porCorretora).map(
-        ([corretora_id, valor_total]) => ({ data, corretora_id, valor_total })
-      );
-
-      // Substitui entradas do mesmo dia (idempotente)
-      const historicoPrevio = c.historico_diario.filter((h) => h.data !== data);
-
-      return {
-        carteira: {
-          ...c,
-          historico_diario: [...historicoPrevio, ...novasEntradas].sort((a, b) =>
-            a.data.localeCompare(b.data)
-          ),
-        },
-      };
-    }
-
-    case 'REMOVE_POSICAO': {
-      if (!c) return state;
-      const { ativo_id, corretora_id } = action.payload;
-      return {
-        carteira: {
-          ...c,
-          posicoes: c.posicoes.filter(
-            (p) => !(p.ativo_id === ativo_id && p.corretora_id === corretora_id)
-          ),
-        },
-      };
-    }
-
-    case 'REMOVE_ATIVO':
-      if (!c) return state;
-      return {
-        carteira: {
-          ...c,
-          ativos: c.ativos.filter((a) => a.id !== action.payload),
-          posicoes: c.posicoes.filter((p) => p.ativo_id !== action.payload),
-        },
-      };
-
-    case 'REMOVE_CORRETORA':
-      if (!c) return state;
-      return {
-        carteira: {
-          ...c,
-          corretoras: c.corretoras.filter((cr) => cr.id !== action.payload),
-          posicoes: c.posicoes.filter((p) => p.corretora_id !== action.payload),
-        },
-      };
-
-    default:
-      return state;
-  }
-}
+export type StatusAutosave = 'desativado' | 'pendente' | 'salvo' | 'erro';
 
 interface CarteiraContextType {
   carteira: CarteiraSchema | null;
-  loadCarteira: (data: CarteiraSchema) => void;
+
+  // Arquivo e persistência
+  nomeArquivo: string | null;
+  temAlteracoesNaoSalvas: boolean;
+  statusAutosave: StatusAutosave;
+  autosaveDisponivel: AutosaveRegistro | null;
+  abrirCarteira: (
+    arquivo: ArquivoAberto | { carteira: CarteiraSchema; nome: string; handle?: null; avisos?: string[] }
+  ) => void;
+  /** Avisos de integridade encontrados ao abrir o arquivo. */
+  avisosCarregamento: string[];
+  limparAvisos: () => void;
+  restaurarAutosave: () => Promise<void>;
   createNewCarteira: () => void;
-  exportCarteira: () => void;
-  addCorretora: (nome: string) => void;
-  addClasseAtivo: (nome: string) => void;
-  addAtivo: (ativo: Omit<Ativo, 'id'>) => void;
+  fecharCarteira: () => void;
+  salvar: () => Promise<'salvo' | 'baixado' | 'cancelado'>;
+  salvarComo: () => Promise<'salvo' | 'baixado' | 'cancelado'>;
+  esquecerDadosLocais: () => Promise<void>;
+
+  // Desfazer
+  podeDesfazer: boolean;
+  podeRefazer: boolean;
+  desfazer: () => void;
+  refazer: () => void;
+
+  // Cadastros
+  addCorretora: (nome: string) => string;
+  updateCorretora: (id: string, nome: string) => void;
+  removeCorretora: (id: string) => void;
+  addClasseAtivo: (classe: Omit<ClasseAtivo, 'id'>) => string;
+  updateClasseAtivo: (id: string, updates: Partial<Omit<ClasseAtivo, 'id'>>) => void;
+  removeClasseAtivo: (id: string) => void;
+  addAtivo: (ativo: Omit<Ativo, 'id'>) => string;
+  updateAtivo: (id: string, updates: Partial<Omit<Ativo, 'id'>>) => void;
+  removeAtivo: (id: string) => void;
+
+  // Posições
   upsertPosicao: (posicao: Posicao) => void;
   updatePosicao: (ativo_id: string, corretora_id: string, updates: Partial<Posicao>) => void;
-  updatePrecoCache: (ativo_id: string, preco: number) => void;
-  consolidarMes: (usdBrlRate: number) => void;
-  consolidarDia: (usdBrlRate: number) => void;
   removePosicao: (ativo_id: string, corretora_id: string) => void;
-  removeAtivo: (ativo_id: string) => void;
-  removeCorretora: (corretora_id: string) => void;
+  updatePrecoCache: (ativo_id: string, preco: number, grupo?: string) => void;
+
+  // Histórico
+  consolidarMes: (usdBrlRate: number | null) => void;
+  consolidarDia: (usdBrlRate: number | null) => void;
+
+  // Lançamentos
+  addTransacao: (t: NovaTransacao) => void;
+  estornarTransacao: (id: string) => void;
+  addProvento: (p: Omit<Provento, 'id'>) => void;
+  removeProvento: (id: string) => void;
+  substituirCarteira: (c: CarteiraSchema) => void;
 }
 
 const CarteiraContext = createContext<CarteiraContextType | null>(null);
 
-export function CarteiraProvider({ children }: { children: React.ReactNode }) {
-  const [state, dispatch] = useReducer(reducer, { carteira: null });
+const ATRASO_AUTOSAVE_MS = 600;
 
-  const loadCarteira = useCallback((data: CarteiraSchema) => {
-    dispatch({ type: 'LOAD_CARTEIRA', payload: data });
+function focoEmCampoDeTexto(): boolean {
+  const el = document.activeElement;
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (el as HTMLElement).isContentEditable;
+}
+
+export function CarteiraProvider({ children }: { children: ReactNode }) {
+  const { preferencias } = useConfig();
+  const [state, dispatch] = useReducer(carteiraReducer, initialState);
+  const [handle, setHandle] = useState<FileSystemFileHandle | null>(null);
+  const [nomeArquivo, setNomeArquivo] = useState<string | null>(null);
+  const [autosaveDisponivel, setAutosaveDisponivel] = useState<AutosaveRegistro | null>(null);
+  const [avisosCarregamento, setAvisosCarregamento] = useState<string[]>([]);
+  // Chave do último estado gravado no navegador (revisão, revisão salva e nome do arquivo).
+  const [chaveGravada, setChaveGravada] = useState<string | null>(null);
+  const [erroAutosave, setErroAutosave] = useState(false);
+
+  const { carteira, revision, savedRevision } = state;
+  const temAlteracoesNaoSalvas = carteira !== null && revision !== savedRevision;
+  const chaveAtual = `${revision}|${savedRevision}|${nomeArquivo ?? ''}`;
+  const statusAutosave: StatusAutosave = !preferencias.autosave
+    ? 'desativado'
+    : erroAutosave
+      ? 'erro'
+      : carteira === null || chaveGravada === chaveAtual
+        ? 'salvo'
+        : 'pendente';
+
+  // Procura dados salvos automaticamente ao iniciar.
+  useEffect(() => {
+    if (!preferencias.autosave) return;
+    lerAutosave()
+      .then((registro) => setAutosaveDisponivel(registro ?? null))
+      .catch(() => setAutosaveDisponivel(null));
+    // Só na montagem.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Autosave com debounce.
+  useEffect(() => {
+    if (!preferencias.autosave || !carteira || chaveGravada === chaveAtual) return;
+    const timer = setTimeout(() => {
+      const registro: AutosaveRegistro = {
+        carteira,
+        salvoEm: new Date().toISOString(),
+        naoExportado: revision !== savedRevision,
+        nomeArquivo: nomeArquivo ?? undefined,
+      };
+      gravarAutosave(registro)
+        .then(() => {
+          setChaveGravada(chaveAtual);
+          setErroAutosave(false);
+        })
+        .catch(() => setErroAutosave(true));
+    }, ATRASO_AUTOSAVE_MS);
+    return () => clearTimeout(timer);
+  }, [carteira, revision, savedRevision, nomeArquivo, preferencias.autosave, chaveGravada, chaveAtual]);
+
+  // Aviso ao fechar a aba quando há risco real de perder dados.
+  useEffect(() => {
+    const protegidoPeloAutosave = preferencias.autosave && statusAutosave === 'salvo';
+    if (!temAlteracoesNaoSalvas || protegidoPeloAutosave) return;
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [temAlteracoesNaoSalvas, preferencias.autosave, statusAutosave]);
+
+  // Atalhos: Ctrl+Z desfaz, Ctrl+Shift+Z / Ctrl+Y refaz, Ctrl+S salva.
+  const salvarRef = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || !carteira) return;
+      const tecla = e.key.toLowerCase();
+      if (tecla === 's') {
+        e.preventDefault();
+        salvarRef.current();
+        return;
+      }
+      if (focoEmCampoDeTexto()) return;
+      if (tecla === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        dispatch({ type: 'UNDO' });
+      } else if ((tecla === 'z' && e.shiftKey) || tecla === 'y') {
+        e.preventDefault();
+        dispatch({ type: 'REDO' });
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [carteira]);
+
+  const abrirCarteira = useCallback<CarteiraContextType['abrirCarteira']>((arquivo) => {
+    dispatch({ type: 'LOAD_CARTEIRA', payload: arquivo.carteira });
+    setAvisosCarregamento(arquivo.avisos ?? []);
+    setHandle(arquivo.handle ?? null);
+    setNomeArquivo(arquivo.nome);
+    void gravarHandleArquivo(arquivo.handle ?? null);
+  }, []);
+
+  const restaurarAutosave = useCallback(async () => {
+    const registro = autosaveDisponivel ?? (await lerAutosave());
+    if (!registro) return;
+    setChaveGravada(null);
+    dispatch({ type: 'LOAD_CARTEIRA', payload: registro.carteira, saved: !registro.naoExportado });
+    setNomeArquivo(registro.nomeArquivo ?? null);
+    setHandle((await lerHandleArquivo()) ?? null);
+  }, [autosaveDisponivel]);
+
+  const limparAvisos = useCallback(() => setAvisosCarregamento([]), []);
 
   const createNewCarteira = useCallback(() => {
     dispatch({ type: 'NEW_CARTEIRA' });
+    setAvisosCarregamento([]);
+    setHandle(null);
+    setNomeArquivo(null);
+    void gravarHandleArquivo(null);
   }, []);
 
-  const exportCarteira = useCallback(() => {
-    if (state.carteira) exportCarteiraAsJSON(state.carteira);
-  }, [state.carteira]);
-
-  const addCorretora = useCallback((nome: string) => {
-    dispatch({ type: 'ADD_CORRETORA', payload: { nome } });
+  const fecharCarteira = useCallback(() => {
+    dispatch({ type: 'CLOSE_CARTEIRA' });
+    setHandle(null);
+    setNomeArquivo(null);
+    lerAutosave()
+      .then((r) => setAutosaveDisponivel(r ?? null))
+      .catch(() => setAutosaveDisponivel(null));
   }, []);
 
-  const addClasseAtivo = useCallback((nome: string) => {
-    dispatch({ type: 'ADD_CLASSE_ATIVO', payload: { nome } });
+  const marcarSalvo = useCallback(() => {
+    dispatch({ type: 'MARK_SAVED', revision });
+  }, [revision]);
+
+  const salvarComo = useCallback(async (): Promise<'salvo' | 'baixado' | 'cancelado'> => {
+    if (!carteira) return 'cancelado';
+    if (suportaFileSystemAccess()) {
+      const novoHandle = await salvarComoArquivo(carteira, nomeArquivo ?? NOME_ARQUIVO_PADRAO);
+      if (!novoHandle) return 'cancelado';
+      setHandle(novoHandle);
+      setNomeArquivo(novoHandle.name);
+      void gravarHandleArquivo(novoHandle);
+      marcarSalvo();
+      return 'salvo';
+    }
+    baixarCarteira(carteira, nomeArquivo ?? NOME_ARQUIVO_PADRAO);
+    marcarSalvo();
+    return 'baixado';
+  }, [carteira, nomeArquivo, marcarSalvo]);
+
+  const salvar = useCallback(async (): Promise<'salvo' | 'baixado' | 'cancelado'> => {
+    if (!carteira) return 'cancelado';
+    if (handle) {
+      try {
+        if (await salvarNoArquivo(handle, carteira)) {
+          marcarSalvo();
+          return 'salvo';
+        }
+      } catch {
+        // Arquivo movido/removido ou permissão revogada: cai no "Salvar como".
+      }
+    }
+    return salvarComo();
+  }, [carteira, handle, marcarSalvo, salvarComo]);
+
+  useEffect(() => {
+    salvarRef.current = () => void salvar();
+  }, [salvar]);
+
+  const esquecerDadosLocais = useCallback(async () => {
+    await limparDadosLocais();
+    // Não regrava agora: a carteira aberta volta a ser salva na próxima alteração.
+    setAutosaveDisponivel(null);
   }, []);
 
-  const addAtivo = useCallback((ativo: Omit<Ativo, 'id'>) => {
-    dispatch({ type: 'ADD_ATIVO', payload: ativo });
-  }, []);
+  const d = useCallback((action: CarteiraAction) => dispatch(action), []);
 
-  const upsertPosicao = useCallback((posicao: Posicao) => {
-    dispatch({ type: 'UPSERT_POSICAO', payload: posicao });
-  }, []);
+  const acoes = useMemo(
+    () => ({
+      desfazer: () => d({ type: 'UNDO' }),
+      refazer: () => d({ type: 'REDO' }),
+      addCorretora: (nome: string) => {
+        const id = gerarId();
+        d({ type: 'ADD_CORRETORA', payload: { id, nome } });
+        return id;
+      },
+      updateCorretora: (id: string, nome: string) => d({ type: 'UPDATE_CORRETORA', payload: { id, nome } }),
+      removeCorretora: (id: string) => d({ type: 'REMOVE_CORRETORA', payload: id }),
+      addClasseAtivo: (classe: Omit<ClasseAtivo, 'id'>) => {
+        const id = gerarId();
+        d({ type: 'ADD_CLASSE_ATIVO', payload: { ...classe, id } });
+        return id;
+      },
+      updateClasseAtivo: (id: string, updates: Partial<Omit<ClasseAtivo, 'id'>>) =>
+        d({ type: 'UPDATE_CLASSE_ATIVO', payload: { id, updates } }),
+      removeClasseAtivo: (id: string) => d({ type: 'REMOVE_CLASSE_ATIVO', payload: id }),
+      addAtivo: (ativo: Omit<Ativo, 'id'>) => {
+        const id = gerarId();
+        d({ type: 'ADD_ATIVO', payload: { ...ativo, id } });
+        return id;
+      },
+      updateAtivo: (id: string, updates: Partial<Omit<Ativo, 'id'>>) =>
+        d({ type: 'UPDATE_ATIVO', payload: { id, updates } }),
+      removeAtivo: (id: string) => d({ type: 'REMOVE_ATIVO', payload: id }),
+      upsertPosicao: (posicao: Posicao) => d({ type: 'UPSERT_POSICAO', payload: posicao }),
+      updatePosicao: (ativo_id: string, corretora_id: string, updates: Partial<Posicao>) =>
+        d({ type: 'UPDATE_POSICAO', payload: { ativo_id, corretora_id, updates } }),
+      removePosicao: (ativo_id: string, corretora_id: string) =>
+        d({ type: 'REMOVE_POSICAO', payload: { ativo_id, corretora_id } }),
+      updatePrecoCache: (ativo_id: string, preco: number, grupo?: string) =>
+        d({
+          type: 'UPDATE_PRECO_CACHE',
+          payload: { ativo_id, preco, atualizadoEm: new Date().toISOString() },
+          group: grupo ?? `preco-${gerarId()}`,
+        }),
+      consolidarMes: (usdBrlRate: number | null) =>
+        d({ type: 'CONSOLIDAR', payload: { periodo: 'mes', chave: getCurrentAnoMes(), usdBrlRate } }),
+      consolidarDia: (usdBrlRate: number | null) =>
+        d({ type: 'CONSOLIDAR', payload: { periodo: 'dia', chave: getCurrentData(), usdBrlRate } }),
+      addProvento: (p: Omit<Provento, 'id'>) => d({ type: 'ADD_PROVENTO', payload: { ...p, id: gerarId() } }),
+      removeProvento: (id: string) => d({ type: 'REMOVE_PROVENTO', payload: id }),
+      substituirCarteira: (c: CarteiraSchema) => d({ type: 'REPLACE_CARTEIRA', payload: c }),
+    }),
+    [d]
+  );
 
-  const updatePosicao = useCallback(
-    (ativo_id: string, corretora_id: string, updates: Partial<Posicao>) => {
-      dispatch({ type: 'UPDATE_POSICAO', payload: { ativo_id, corretora_id, updates } });
+  // Validam contra o estado atual e lançam erro legível antes do dispatch.
+  const addTransacao = useCallback(
+    (t: NovaTransacao) => {
+      if (!carteira) return;
+      simularTransacao(carteira, t);
+      dispatch({ type: 'ADD_TRANSACAO', payload: { transacao: t, id: gerarId() } });
     },
-    []
+    [carteira]
   );
 
-  const updatePrecoCache = useCallback((ativo_id: string, preco: number) => {
-    dispatch({ type: 'UPDATE_PRECO_CACHE', payload: { ativo_id, preco } });
-  }, []);
-
-  const consolidarMes = useCallback((usdBrlRate: number) => {
-    dispatch({ type: 'CONSOLIDAR_MES', payload: { usdBrlRate } });
-  }, []);
-
-  const consolidarDia = useCallback((usdBrlRate: number) => {
-    dispatch({ type: 'CONSOLIDAR_DIA', payload: { usdBrlRate } });
-  }, []);
-
-  const removePosicao = useCallback((ativo_id: string, corretora_id: string) => {
-    dispatch({ type: 'REMOVE_POSICAO', payload: { ativo_id, corretora_id } });
-  }, []);
-
-  const removeAtivo = useCallback((ativo_id: string) => {
-    dispatch({ type: 'REMOVE_ATIVO', payload: ativo_id });
-  }, []);
-
-  const removeCorretora = useCallback((corretora_id: string) => {
-    dispatch({ type: 'REMOVE_CORRETORA', payload: corretora_id });
-  }, []);
-
-  return (
-    <CarteiraContext.Provider
-      value={{
-        carteira: state.carteira,
-        loadCarteira,
-        createNewCarteira,
-        exportCarteira,
-        addCorretora,
-        addClasseAtivo,
-        addAtivo,
-        upsertPosicao,
-        updatePosicao,
-        updatePrecoCache,
-        consolidarMes,
-        consolidarDia,
-        removePosicao,
-        removeAtivo,
-        removeCorretora,
-      }}
-    >
-      {children}
-    </CarteiraContext.Provider>
+  const estornar = useCallback(
+    (id: string) => {
+      if (!carteira) return;
+      estornarTransacao(carteira, id);
+      dispatch({ type: 'ESTORNAR_TRANSACAO', payload: id });
+    },
+    [carteira]
   );
+
+  const value: CarteiraContextType = useMemo(
+    () => ({
+      carteira,
+      nomeArquivo,
+      temAlteracoesNaoSalvas,
+      statusAutosave,
+      autosaveDisponivel,
+      abrirCarteira,
+      avisosCarregamento,
+      limparAvisos,
+      restaurarAutosave,
+      createNewCarteira,
+      fecharCarteira,
+      salvar,
+      salvarComo,
+      esquecerDadosLocais,
+      podeDesfazer: podeDesfazer(state),
+      podeRefazer: podeRefazer(state),
+      ...acoes,
+      addTransacao,
+      estornarTransacao: estornar,
+    }),
+    [
+      carteira,
+      nomeArquivo,
+      temAlteracoesNaoSalvas,
+      statusAutosave,
+      autosaveDisponivel,
+      abrirCarteira,
+      avisosCarregamento,
+      limparAvisos,
+      restaurarAutosave,
+      createNewCarteira,
+      fecharCarteira,
+      salvar,
+      salvarComo,
+      esquecerDadosLocais,
+      state,
+      acoes,
+      addTransacao,
+      estornar,
+    ]
+  );
+
+  return <CarteiraContext.Provider value={value}>{children}</CarteiraContext.Provider>;
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useCarteira(): CarteiraContextType {
   const ctx = useContext(CarteiraContext);
-  if (!ctx) throw new Error('useCarteira must be used inside CarteiraProvider');
+  if (!ctx) throw new Error('useCarteira deve ser usado dentro de CarteiraProvider');
   return ctx;
 }

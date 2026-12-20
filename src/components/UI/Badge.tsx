@@ -1,30 +1,15 @@
-
-const PALETTE = [
-  'bg-sky-900/60 text-sky-300',
-  'bg-violet-900/60 text-violet-300',
-  'bg-emerald-900/60 text-emerald-300',
-  'bg-amber-900/60 text-amber-300',
-  'bg-rose-900/60 text-rose-300',
-  'bg-cyan-900/60 text-cyan-300',
-  'bg-fuchsia-900/60 text-fuchsia-300',
-];
-
-function hashString(s: string): number {
-  let h = 0;
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
-  return h;
-}
+import { OUTROS } from '../../utils/cores';
 
 interface BadgeProps {
   label: string;
-  colorKey?: string;
+  /** Cor de identidade (mesma usada nos gráficos). O texto mantém a cor neutra. */
+  cor?: string;
 }
 
-export function Badge({ label, colorKey }: BadgeProps) {
-  const key = colorKey ?? label;
-  const color = PALETTE[hashString(key) % PALETTE.length];
+export function Badge({ label, cor = OUTROS }: BadgeProps) {
   return (
-    <span className={`inline-flex items-center rounded px-2 py-0.5 text-xs font-medium ${color}`}>
+    <span className="inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-xs font-medium bg-surface-2/70 text-slate-200 whitespace-nowrap">
+      <span className="inline-block w-2 h-2 rounded-full shrink-0" style={{ background: cor }} aria-hidden="true" />
       {label}
     </span>
   );
